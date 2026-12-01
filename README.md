@@ -114,8 +114,9 @@ moves = data.read_displacements(start="2024-01-01", stop="2024-02-01",
   alive in the window, not the window length or the size of the result. `read_displacements` reads the time and starting observation of
   every observation of those trajectories, a few million observations at a time, before it reads the other columns for the displacements
   it returns, so its memory stays small. On the four-month EfficientLoFTR file (142 million observations, 5 million trajectories; opening it
-  takes 1.1 GB, included below) one hour of displacements took about 10 s and 1.1 GB, all columns about 13 s and 1.6 GB, one day
-  (874,000 displacements) about 23 s and 1.5 GB, and a few trajectories by id 0.2 s.
+  takes 1.1 GB, included below) one hour of displacements took about 9 s and 1.1 GB, all columns about 11 s and 1.6 GB, one day
+  (874,000 displacements) about 19 s and 1.5 GB, and a few trajectories by id 0.2 s. Most of that time is reading and decompressing
+  the variables: the file is stored trajectory by trajectory, so a time window touches nearly every block of a variable.
 - Columns. `read_points` and `read_trajectories` return the nine core columns (`CORE_COLUMNS`): `trajectory_id`,
   `point_index`, `time`, `x_m`, `y_m`, `dx_m`, `dy_m`, `speed_m_per_day`, `is_primary`. `columns="all"` adds `scene`, `lon`,
   `lat`, `interpolated`, `correlation`, `direct_match_share`, `quality_flags` (16 in all). `read_displacements` returns

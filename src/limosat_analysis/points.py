@@ -427,9 +427,11 @@ class LimosatTrajectories:
         # trajectories); which rows those are is found from the time and source of the candidate trajectories' observations.
         t = self._traj()
         end_rows, start_rows, start_seconds = self._displacement_rows(selected, start, stop)
-        raw_end = self._take(end_rows, end_names)
+        # one read of the ends and the starts together: a variable is decompressed once for both, and the sources repeat in a tree
+        both = self._take(np.concatenate([end_rows, start_rows]), [*end_names, *start_names])
+        raw_end = {name: values[:len(end_rows)] for name, values in both.items() if name in end_names}
         raw_end["trajectory_id"] = t["ids"][np.searchsorted(t["offset"], end_rows, side="right") - 1]
-        raw_start = self._take(start_rows, start_names)                        # in the order of the ends (sources repeat in a tree)
+        raw_start = {name: values[len(end_rows):] for name, values in both.items() if name in start_names}
         raw_start["time"] = start_seconds
         end, before = self._decode(raw_end), self._decode(raw_start)
         frame = pd.DataFrame({"trajectory_id": end["trajectory_id"], "point_index": end["point_index"],
