@@ -151,9 +151,10 @@ class LimosatTrajectories:
         lasts = np.r_[sel[breaks], sel[-1]] + 1
         return list(zip(firsts.tolist(), lasts.tolist()))
 
-    def _read(self, selected, names, raw=False):
+    def _read(self, selected, names, raw=False, with_ids=True):
         """All observations of the trajectories ``selected`` (sorted indices), as a frame with ``trajectory_id`` and ``names``
-        (``raw=True``: a dict of the stored values, undecoded)."""
+        (``raw=True``: a dict of the stored values, undecoded; ``with_ids=False``: without ``trajectory_id``, which is a string per
+        row in some files and the largest array of a read that only needs times and indices)."""
         t = self._traj()
         selected = np.asarray(selected, dtype=np.int64)
         names = [n for n in dict.fromkeys(names) if n != "trajectory_id"]
@@ -166,14 +167,59 @@ class LimosatTrajectories:
                 lo, hi = t["offset"][a], t["offset"][b]
                 keep = np.repeat(wanted[a:b], t["rowsize"][a:b])
                 everything = bool(keep.all())
-                ids.append(np.repeat(t["ids"][a:b], t["rowsize"][a:b])[keep])
+                if with_ids:
+                    ids.append(np.repeat(t["ids"][a:b], t["rowsize"][a:b])[keep])
                 for n in names:
                     values = d[_SCENE if n == "scene" else n][lo:hi]
                     parts[n].append(values if everything else values[keep])
-            out = {"trajectory_id": np.concatenate(ids) if ids else t["ids"][:0]}
+            out = {"trajectory_id": np.concatenate(ids) if ids else t["ids"][:0]} if with_ids else {}
             for n in names:
                 out[n] = np.concatenate(parts[n]) if parts[n] else np.empty(0, dtype=d[_SCENE if n == "scene" else n].dtype)
         return out if raw else self._decode(out)
+
+    # Rows read at a time when displacements are looked up: memory depends on this, not on how many trajectories overlap a window.
+    _chunk_rows = 4_000_000
+
+    def _chunks(self, selected):
+        """``selected`` (sorted trajectory indices) in pieces of about ``_chunk_rows`` observations (at least one trajectory)."""
+        cumulative = np.cumsum(self._traj()["rowsize"][selected])
+        first = 0
+        while first < len(selected):
+            done = int(cumulative[first - 1]) if first else 0
+            stop = max(int(np.searchsorted(cumulative, done + self._chunk_rows, side="right")), first + 1)
+            yield selected[first:stop]
+            first = stop
+
+    def _displacement_rows(self, selected, start, stop):
+        """File rows where the displacements that start in [start, stop) end and where they start, and their start times (seconds).
+
+        Only the time and the source of each observation of the candidate trajectories are read, a chunk of trajectories at a time."""
+        t = self._traj()
+        names = ["time", "point_index", *(["source_point_index"] if "source_point_index" in self._obs else [])]
+        ends, starts, seconds = [], [], []
+        for chunk in self._chunks(selected):
+            light = self._read(chunk, names, raw=True, with_ids=False)
+            sizes = t["rowsize"][chunk]
+            begin = np.cumsum(sizes) - sizes                                        # where each trajectory starts in ``light``
+            file_row = np.repeat(t["offset"][chunk] - begin, sizes) + np.arange(int(sizes.sum()))
+            if "source_point_index" in light:
+                source = light["source_point_index"].astype(np.int64)
+            else:
+                source = light["point_index"].astype(np.int64) - 1                  # starts at the previous observation
+            has_source = source >= 0
+            end_at = np.flatnonzero(has_source)
+            start_at = (np.repeat(begin, sizes) + source)[has_source]            # source is the point_index of the starting row
+            start_seconds = light["time"][start_at]
+            wanted = np.ones(len(end_at), dtype=bool)
+            if start is not None:
+                wanted &= start_seconds >= start.timestamp()
+            if stop is not None:
+                wanted &= start_seconds < stop.timestamp()
+            ends.append(file_row[end_at[wanted]])
+            starts.append(file_row[start_at[wanted]])
+            seconds.append(start_seconds[wanted])
+        join = lambda parts, dtype: np.concatenate(parts) if parts else np.empty(0, dtype=dtype)
+        return join(ends, np.int64), join(starts, np.int64), join(seconds, np.float64)
 
     def _read_rows(self, selected, names, start=None, stop=None, primary_only=False) -> dict:
         """Observations of the candidate trajectories ``selected`` that fall in [start, stop), as raw arrays plus ``trajectory_id``.
@@ -377,30 +423,10 @@ class LimosatTrajectories:
         selected = self._candidates(start, stop)
         if trajectory_ids is not None:
             selected = np.intersect1d(selected, self._index_of(trajectory_ids))
-        # Only the time and the source of every observation of the candidate trajectories are read for all of them; the other
-        # variables are read for the rows of the displacements that are wanted (a window may cover little of long trajectories).
+        # The other variables are read only for the rows of the displacements that are wanted (a window may cover little of long
+        # trajectories); which rows those are is found from the time and source of the candidate trajectories' observations.
         t = self._traj()
-        light = self._read(selected, ["time", "point_index", *(["source_point_index"] if "source_point_index" in self._obs else [])],
-                           raw=True)
-        sizes = t["rowsize"][selected]
-        begin = (np.cumsum(sizes) - sizes).astype(np.int64)                    # where each trajectory starts in ``light``
-        n = int(sizes.sum())
-        file_row = np.repeat(t["offset"][selected] - begin, sizes) + np.arange(n)
-        if "source_point_index" in light:
-            source = light["source_point_index"].astype(np.int64)
-        else:
-            source = light["point_index"].astype(np.int64) - 1                  # starts at the previous observation
-        has_source = source >= 0
-        end_at = np.flatnonzero(has_source)
-        start_at = (np.repeat(begin, sizes) + source)[has_source]            # source is the point_index of the starting observation
-        start_seconds = light["time"][start_at]
-        wanted = np.ones(len(end_at), dtype=bool)
-        if start is not None:
-            wanted &= start_seconds >= start.timestamp()
-        if stop is not None:
-            wanted &= start_seconds < stop.timestamp()
-        end_at, start_at, start_seconds = end_at[wanted], start_at[wanted], start_seconds[wanted]
-        end_rows, start_rows = file_row[end_at], file_row[start_at]
+        end_rows, start_rows, start_seconds = self._displacement_rows(selected, start, stop)
         raw_end = self._take(end_rows, end_names)
         raw_end["trajectory_id"] = t["ids"][np.searchsorted(t["offset"], end_rows, side="right") - 1]
         raw_start = self._take(start_rows, start_names)                        # in the order of the ends (sources repeat in a tree)

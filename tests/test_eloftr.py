@@ -146,6 +146,43 @@ def test_displacements_that_share_a_starting_observation_read_the_right_rows(tmp
     assert frame["elapsed_seconds"].tolist() == [3600.0, 7200.0, 3600.0]
 
 
+@pytest.mark.parametrize("window", [(None, None), ("2020-01-02", "2020-01-04")])
+def test_displacements_of_random_trees_are_the_same_for_every_chunk_size(tmp_path, window):
+    # every row after the first starts at a random earlier row of its trajectory; the expectation comes from the input rows
+    rng = np.random.default_rng(5)
+    rows, expect = [], {}
+    for k in range(1, 61):
+        tid = f"{k:020x}"
+        hours = np.sort(rng.uniform(0, 120, int(rng.integers(2, 12))))
+        xs, ys = rng.normal(0, 1e4, len(hours)), rng.normal(0, 1e4, len(hours))
+        for i in range(len(hours)):
+            src = -1 if i == 0 else int(rng.integers(0, i))
+            dx, dy = (None, None) if i == 0 else (xs[i] - xs[src], ys[i] - ys[src])
+            rows.append((tid, i, src, float(hours[i]), 1 + i, float(xs[i]), float(ys[i]), dx, dy, None if i == 0 else int(rng.integers(0, 4))))
+            if i:
+                expect[(tid, i)] = (xs[src], ys[src], BASE + hours[src] * 3600.0, i, src)
+    path = tmp_path / "limosat_eloftr_random.nc"
+    write_eloftr(path, rows)
+    data = open_limosat(path)
+    lo, hi = window
+    if lo is not None:
+        low, high = pd.Timestamp(lo, tz="UTC").timestamp(), pd.Timestamp(hi, tz="UTC").timestamp()
+        expect = {key: value for key, value in expect.items() if low <= value[2] < high}
+    frames = []
+    for chunk_rows in (1, 7, 40, 10**12):                                  # one trajectory per chunk, a few, many, all
+        data._chunk_rows = chunk_rows
+        frames.append(data.read_displacements(start=lo, stop=hi, columns="all"))
+    assert len(expect) > 0
+    for frame in frames:
+        assert len(frame) == len(expect)
+        for row in frame.itertuples():
+            x0, y0, t0, index, src = expect[(row.trajectory_id, row.point_index)]
+            assert (row.x0_m, row.y0_m, row.source_point_index) == (x0, y0, src)
+            assert row.start_time.timestamp() == pytest.approx(t0)
+    for frame in frames[1:]:
+        pd.testing.assert_frame_equal(frames[0], frame)
+
+
 def test_files_have_no_primary_window(eloftr):
     for read in (eloftr.read_points, eloftr.read_displacements):
         with pytest.raises(ValueError, match="no is_primary"):
