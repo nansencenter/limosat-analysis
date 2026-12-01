@@ -1,9 +1,10 @@
 # LiMOSAT Analysis
 
-A reader and example notebooks for the public LiMOSAT trajectory release: Lagrangian sea-ice
-trajectories from Sentinel-1, May 2015 to July 2025.
+A reader and example notebooks for the public LiMOSAT trajectory releases: Lagrangian sea-ice
+trajectories from Sentinel-1. Two releases are read with the same methods: the ORB release (May 2015 to
+July 2025, schema 2.x) and the EfficientLoFTR release (schema 1.x, from January to April 2020).
 
-## The release
+## The ORB release
 
 The release is one NetCDF4 file per processing period, `limosat_<period>.nc`, with a `manifest.json` and a
 `README.md` (the data dictionary, attribution and licence) beside them. The files follow the CF conventions
@@ -32,6 +33,26 @@ the first period also owns its first three months). Keeping `is_primary` rows fr
 date exactly once. `quality_flags` is a bit mask of informational flags that never split trajectories; the
 names and bits are in `data.metadata["flag_bits"]`. See the release's `README.md` for the full definitions.
 
+## The EfficientLoFTR release
+
+`limosat_eloftr_<period>.nc` (schema 1.x, `data.metadata["product"] == "LiMOSAT-EfficientLoFTR"`) has the same layout
+(dimensions `trajectory`, `obs`, `scene`; one variable per column; ragged array with `rowsize`) and the same methods, and differs
+in what it records:
+
+- `trajectory_id` is a string of 20 hexadecimal digits (a hash of the seed scene and position), the same trajectory in every
+  file, so `trajectory_ids=` takes strings.
+- A trajectory is a tree: a displacement can start at an older observation than the previous one. `source_point_index` gives the
+  `point_index` of the observation each displacement starts at (null on rows without a displacement), and `dx_m`, `dy_m`,
+  `speed_m_per_day` are from that observation. `read_displacements` uses it, so `start_time`, `x0_m`, `y0_m` and `start_scene` are
+  those of the observation the displacement starts at, and `elapsed_seconds` is the time since it. Take velocities from the
+  displacements, or compute `time - time[source]` yourself, never from consecutive rows.
+- The match statistics are `selected_matches`, `support_radius_m` and `maximum_residual_m`; `quality_flags` are review flags.
+  There are no `interpolated`, `correlation`, `direct_match_share` or `is_primary` columns.
+- A file holds the displacements that **end** in its window (`data.metadata["window"]`), so there is no overlap and no
+  `is_primary`, and `primary_only=True` raises. Where a displacement starts before the window, its starting observation is
+  carried in as a row without displacement (`data.metadata["carried_in_observations"]`), so a file is complete in itself.
+  To stack files, keep one row per (`trajectory_id`, `time`), the one with a displacement.
+
 ## Installation
 
 Use your existing conda/mamba environment, then install this repository from its root into that
@@ -50,7 +71,7 @@ pyproj and a Jupyter kernel. For the reader alone, use `python -m pip install -e
 from limosat_analysis import open_limosat
 
 data = open_limosat("limosat_202305_202407.nc")
-data.metadata          # schema_version, release_id, period, crs, flag_bits, primary_window, rows
+data.metadata          # product, schema_version, release_id, period, crs, flag_bits, primary_window (ORB) or window (EfficientLoFTR), rows
 data.describe()        # column, type, unit and description, as recorded in the file
 data.verify()          # SHA-256 against manifest.json in the same folder
 
@@ -89,7 +110,10 @@ moves = data.read_displacements(start="2024-01-01", stop="2024-02-01",
 - Results are pandas DataFrames held in memory. In the NetCDF files trajectories are stored in start-time order,
   so a date window and a single trajectory are a few contiguous reads; reading a whole period with all columns can take tens of
   seconds for the largest periods, so ask for the columns and dates you need. `max_rows` is a preview limit,
-  not a sample.
+  not a sample. A date window reads the trajectories that overlap it, and `read_displacements` reads the time and starting
+  observation of every observation of those trajectories before it reads the other columns for the displacements it returns. On the
+  four-month EfficientLoFTR file (142 million observations, 5 million trajectories) one hour of displacements took about 17 s and 18 GB
+  of memory, and one day of points about 17 s and 2 GB, so for such files use short windows.
 - Columns. `read_points` and `read_trajectories` return the nine core columns (`CORE_COLUMNS`): `trajectory_id`,
   `point_index`, `time`, `x_m`, `y_m`, `dx_m`, `dy_m`, `speed_m_per_day`, `is_primary`. `columns="all"` adds `scene`, `lon`,
   `lat`, `interpolated`, `correlation`, `direct_match_share`, `quality_flags` (16 in all). `read_displacements` returns
@@ -98,8 +122,10 @@ moves = data.read_displacements(start="2024-01-01", stop="2024-02-01",
   `direct_match_share`, `quality_flags`, `start_scene`, `end_scene`, `lon`, `lat` (of the end observation). Scene names are
   returned as a pandas category. `exclude_flags` works without asking for `quality_flags`.
 - The reader never modifies the files, and does not reproject coordinates.
-- Periods are not combined automatically: open the files you need and keep `is_primary` rows (or the
-  file's `period` plus `trajectory_id`) when stacking them.
+- Files are not combined automatically. ORB: open the periods you need and keep `is_primary` rows (or the file's `period` plus
+  `trajectory_id`) when stacking them. EfficientLoFTR: see the joining rule above.
+- Columns follow the file: a column a release does not record (`is_primary` for EfficientLoFTR, `source_point_index` for ORB) is
+  not returned, and asking for it by name raises "Unavailable columns".
 
 ## Notebooks
 
@@ -128,7 +154,8 @@ python -m pip install -e ".[test]"
 python -m pytest -q
 ```
 
-The tests build a small synthetic NetCDF file in the release layout and cover opening and metadata, time and
-trajectory filters, complete trajectories through a space-time window, displacements and flags, version and
-column checks, checksum verification and rejection of other sources. Local inputs and outputs belong in
+The tests build small synthetic NetCDF files in the layout of each release (`tests/test_points.py` for ORB,
+`tests/test_eloftr.py` for EfficientLoFTR, including a branching tree and a carried-in row) and cover opening and metadata, time
+and trajectory filters, complete trajectories through a space-time window, displacements and flags, version and column checks,
+checksum verification and rejection of other sources. Local inputs and outputs belong in
 ignored `data/` and `outputs/` directories.
