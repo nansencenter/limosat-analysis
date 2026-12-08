@@ -140,6 +140,10 @@ this repository.
 - `notebooks/grid_limosat.ipynb`: aggregate projected vector components from displacements onto a daily
   grid, optionally excluding flagged displacements.
 - `notebooks/select_limosat_trajectories.ipynb`: select complete trajectories through a space-time window.
+- `notebooks/deformation_limosat.ipynb`: divergence, shear and total deformation on a grid, with the PySIDA
+  triangle method and the settings of the LiMOSAT deformation figures (needs a clone of
+  [ice_deformation_analysis](https://github.com/nansencenter/ice_deformation_analysis)). Works with the ORB and
+  EfficientLoFTR files.
 
 These examples plot EPSG:3413 Arctic data.
 
